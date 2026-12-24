@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trabajos cerca: prototipo</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+html,body{height:100%;margin:0;font-family:system-ui,sans-serif;color:#14213d}
+body{display:flex;flex-direction:column}
+header{background:#14213d;color:#fff;padding:10px}
+h1{font-size:18px;margin:0 0 8px}
+button{font:inherit;border:0;border-radius:6px;padding:7px 12px;margin:0 4px 4px 0;cursor:pointer}
+button[aria-pressed=true]{background:#ffd23f;font-weight:700}
+#mapa{flex:1}
+#ficha{padding:12px 16px;border-top:4px solid #ffd23f;background:#fff}
+#ficha h2{margin:0;font-size:18px}
+#ficha p{margin:4px 0 8px}
+</style>
+</head>
+<body>
+<header>
+<h1>Trabajos cerca (prototipo)</h1>
+<div id="filtros"></div>
+<button id="cerca">📍 Cerca mío</button> <span id="estado" aria-live="polite"></span>
+</header>
+<div id="mapa"></div>
+<section id="ficha" aria-live="polite"><p>Tocá un punto del mapa para ver el trabajo.</p></section>
+<script>
+const colores={Gastronomía:'#e4572e',Comercio:'#1d7fbf',Depósito:'#6a4c93',Oficina:'#2a9d5c'};
+let avisos=[];
+const limpio=t=>(t||'').trim().replace(/[&<>"]/g,x=>'&#'+x.charCodeAt(0)+';');
+const sinTilde=t=>t.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+const numero=t=>parseFloat((t||'').replace(',','.'));
+const mapa=L.map('mapa').setView([-34.455,-58.64],12);
+L.tileLayer('https://wms.ign.gob.ar/geoserver/gwc/service/tms/1.0.0/capabaseargenmap@EPSG%3A3857@png/{z}/{x}/{y}.png',
+{tms:true,maxZoom:18,attribution:'Instituto Geográfico Nacional + OpenStreetMap'}).addTo(mapa)
+.once('tileerror',function(){
+  mapa.removeLayer(this);
+  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+  {maxZoom:18,attribution:'Tiles &copy; Esri'}).addTo(mapa);
+});
+const capa=L.layerGroup().addTo(mapa);
+const ficha=document.getElementById('ficha');
+let yo=null,marcaYo=null,actual=null;
+const km=a=>(mapa.distance(yo,[a[4],a[5]])/1000).toFixed(1).replace('.',',');
+function mostrar(a){
+  actual=a;
+  const [puesto,lugar,rubro,horario]=a;
+  const dist=yo?`<br>A ${km(a)} km en línea recta`:'';
+  ficha.innerHTML=`<h2>${puesto}</h2><p>${lugar}<br>${rubro}. ${horario}${dist}</p><button style="background:#ffd23f">Postularme</button>`;
+  const boton=ficha.querySelector('button');
+  const tel=(a[6]||'').replace(/\D/g,'');
+  if(tel)boton.onclick=()=>{
+    const texto=new DOMParser().parseFromString(`Hola, vi el aviso de ${puesto} en ${lugar} en el mapa.`,'text/html').body.textContent;
+    window.open(`https://wa.me/${tel}?text=${encodeURIComponent(texto)}`,'_blank');
+  };
+  else{boton.textContent='Sin contacto cargado';boton.disabled=true}
+  mapa.invalidateSize();
+}
+function filtrar(r){
+  capa.clearLayers();
+  actual=null;
+  ficha.innerHTML='<p>Tocá un punto del mapa para ver el trabajo.</p>';
+  avisos.filter(a=>r==='Todos'||a[2]===r).forEach(a=>
+    L.circleMarker([a[4],a[5]],{radius:11,color:'#fff',weight:3,fillColor:colores[a[2]],fillOpacity:1})
+     .bindTooltip(a[0]).on('click',()=>mostrar(a)).addTo(capa));
+  document.querySelectorAll('#filtros button').forEach(b=>b.setAttribute('aria-pressed',b.textContent===r));
+}
+['Todos',...Object.keys(colores)].forEach(r=>{
+  const b=document.createElement('button');
+  b.textContent=r;b.onclick=()=>filtrar(r);
+  document.getElementById('filtros').append(b);
+});
+filtrar('Todos');
+ficha.innerHTML='<p>Cargando avisos…</p>';
+function leerHoja(){
+  return new Promise((ok,mal)=>{
+    const sc=document.createElement('script');
+    const reloj=setTimeout(()=>mal(new Error('sin respuesta')),10000);
+    window.recibirHoja=d=>{
+      clearTimeout(reloj);
+      if(d.status==='error')return mal(new Error(d.errors[0].reason));
+      ok(d.table.rows.map(r=>r.c.map((x,i)=>!x||x.v==null?'':String(i===3&&x.f?x.f:x.v))));
+    };
+    sc.onerror=()=>{clearTimeout(reloj);mal(new Error('acceso bloqueado'))};
+    sc.src='https://docs.google.com/spreadsheets/d/1TPGDfBVaFyWq_PS62gcxmsEWloUwExRkVTZLiLfYe04/gviz/tq?headers=1&tqx=responseHandler:recibirHoja&t='+Date.now();
+    document.head.append(sc);
+  });
+}
+leerHoja().then(filas=>{
+  avisos=filas.map(f=>{
+    const rubro=Object.keys(colores).find(r=>sinTilde(r)===sinTilde(f[2]||''));
+    return [limpio(f[0]),limpio(f[1]),rubro,limpio(f[3]),numero(f[4]),numero(f[5]),f[6]||''];
+  }).filter(a=>a[0]&&a[2]&&Number.isFinite(a[4])&&Number.isFinite(a[5]));
+  filtrar('Todos');
+  estado.textContent=`Hoja leída: ${avisos.length} avisos`;
+  if(avisos.length)mapa.fitBounds(avisos.map(a=>[a[4],a[5]]),{maxZoom:15});
+}).catch(e=>{
+  avisos=[['Cajero','Perlatto','Gastronomía','8:00-16:00',-34.4569304,-58.6315849],
+          ['Cocinero','Hamburguesas Extremas','Gastronomía','8:00-16:00',-34.4586842,-58.6325451]];
+  filtrar('Todos');
+  mapa.fitBounds(avisos.map(a=>[a[4],a[5]]),{maxZoom:15});
+  estado.textContent=`No pude leer la hoja (${e&&e.message||e}). Muestro una copia.`;
+});
+const estado=document.getElementById('estado');
+document.getElementById('cerca').onclick=()=>{
+  if(!navigator.geolocation){estado.textContent='Este navegador no permite ubicarte.';return}
+  estado.textContent='Buscando tu ubicación…';
+  navigator.geolocation.getCurrentPosition(p=>{
+    yo=[p.coords.latitude,p.coords.longitude];
+    if(marcaYo)marcaYo.remove();
+    marcaYo=L.circleMarker(yo,{radius:8,color:'#14213d',weight:4,fillColor:'#ffd23f',fillOpacity:1}).bindTooltip('Estás acá').addTo(mapa);
+    mapa.setView(yo,13);
+    estado.textContent='';
+    if(actual)mostrar(actual);
+  },()=>estado.textContent='No pude ubicarte. Revisá el permiso de ubicación del navegador.',{timeout:10000});
+};
+</script>
+</body>
+</html>
